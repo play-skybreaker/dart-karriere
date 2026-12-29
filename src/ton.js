@@ -1,6 +1,6 @@
 /* ===== TON: alles live erzeugt ===== */
 const Ton = (() => {
-  let ac=null, haupt, menge, mengeF, musikG, stufe=0, takt=null; const o={ton:true,stimme:true};
+  let ac=null, duck, haupt, menge, mengeF, musikG, stufe=0, takt=null; const o={ton:true,stimme:true};
   function an(){
     if (ac){ if (ac.state==='suspended') ac.resume().catch(()=>{}); return; }
     try{
@@ -9,8 +9,8 @@ const Ton = (() => {
       const k=ac.createDynamicsCompressor(); haupt.connect(k); k.connect(ac.destination);
       const n=rausch(4), q=ac.createBufferSource(); q.buffer=n; q.loop=true;
       mengeF=ac.createBiquadFilter(); mengeF.type='bandpass'; mengeF.frequency.value=480; mengeF.Q.value=.6;
-      menge=ac.createGain(); menge.gain.value=0; q.connect(mengeF); mengeF.connect(menge); menge.connect(haupt); q.start();
-      musikG=ac.createGain(); musikG.gain.value=.35; musikG.connect(haupt); ort(stufe);
+      menge=ac.createGain(); menge.gain.value=0; q.connect(mengeF); mengeF.connect(menge); duck=ac.createGain(); menge.connect(duck); duck.connect(haupt); q.start();
+      musikG=ac.createGain(); musikG.gain.value=.35; musikG.connect(haupt); rufG=ac.createGain(); rufG.gain.value=1.5; rufG.connect(haupt); hall=ac.createConvolver(); hallG=ac.createGain(); hall.connect(hallG); hallG.connect(haupt); ort(stufe);
     }catch(e){ ac=null; }
   }
   function rausch(s){ const b=ac.createBuffer(1,ac.sampleRate*s,ac.sampleRate), d=b.getChannelData(0); let l=0; for(let i=0;i<d.length;i++){ l=.96*l+.04*(Math.random()*2-1); d[i]=l*4*(.7+.3*Math.sin(i/ac.sampleRate*Math.PI*.5*4)); } return b; }
@@ -33,6 +33,14 @@ const Ton = (() => {
     for(let i=0;i<6+stufe*8*s;i++) ger(t+Math.random()*d*.8,.03,1100+Math.random()*900,.12*s,'bandpass',2);
     if(s>.7) for(let i=0;i<2+stufe;i++){ const a=t+.1+Math.random()*.6; ton(a,.35,1500+Math.random()*500,.03,'sine',haupt,2500); } });
   const raunen = wenn(t=>{ const f=ger(t,1.1,520,.2+.04*stufe,'bandpass',1.4,haupt,.12); f.frequency.exponentialRampToValueAtTime(260,t+1); });
+  /* Ansager: aufgenommene Stimme, Nachhall wächst mit der Halle */
+  let rufG, hall, hallG, stimme=null, hallFuer=-1, rufe=[];
+  async function stimmeLaden(){ if(typeof ANSAGER==='undefined'||stimme) return; try{ const b=Uint8Array.from(atob(ANSAGER.mp3),c=>c.charCodeAt(0)).buffer, oc=new (window.OfflineAudioContext||window.webkitOfflineAudioContext)(1,1,22050); stimme=await new Promise((r,x)=>{ const p=oc.decodeAudioData(b,r,x); p?.catch?.(x); }); ANSAGER.mp3=''; }catch(e){ console.warn('Ansager nicht geladen',e); } }
+  function hallBauen(){ if(hallFuer===stufe) return; hallFuer=stufe; const d=[.25,.6,1.1,1.8,2.8][stufe], n=ac.sampleRate*d|0, b=ac.createBuffer(2,n,ac.sampleRate); for(let c=0;c<2;c++){ const x=b.getChannelData(c); let l=0; for(let i=0;i<n;i++){ l=.55*l+.45*(Math.random()*2-1); x[i]=i<ac.sampleRate*.012?0:l*Math.pow(1-i/n,3); } } hall.buffer=b; hallG.gain.value=[.06,.13,.2,.27,.34][stufe]; }
+  function ruf(...worte){                              // z. B. ruf('brauche',40)
+    if(!ac||!o.ton||!o.stimme||!stimme||ac.state!=='running') return 0; rufe.forEach(q=>{try{q.stop()}catch(e){}}); rufe=[]; hallBauen(); let t=ac.currentTime+.03; const t0=t;
+    for(const w of worte){ const m=ANSAGER.marken[w]; if(!m) continue; const q=ac.createBufferSource(); q.buffer=stimme; q.connect(rufG); q.connect(hall); q.start(t,Math.max(0,m[0]-.03),m[1]+.09); t+=m[1]+.02; rufe.push(q); }
+    duck.gain.cancelScheduledValues(0); duck.gain.setTargetAtTime(.45,t0,.05); duck.gain.setTargetAtTime(1,t,.35); return t-t0; }
   function ort(s){ stufe=s; if(menge) menge.gain.setTargetAtTime([.05,.05,.08,.12,.17][s],ac.currentTime,.6); }
   function stille(v){ if(menge) menge.gain.setTargetAtTime([.05,.05,.08,.12,.17][stufe]*v,ac.currentTime,.25); }
 
@@ -74,8 +82,6 @@ const Ton = (() => {
     const a=Math.floor(Math.min(start,Math.max(0,b.duration-5))*b.sampleRate), n=Math.min(b.length-a,25*b.sampleRate|0), k=oc.createBuffer(b.numberOfChannels,n,b.sampleRate);
     for(let c=0;c<b.numberOfChannels;c++){ const d=b.getChannelData(c).slice(a,a+n), f=Math.min(n,b.sampleRate); for(let i=0;i<f;i++) d[n-1-i]*=i/f; k.copyToChannel(d,c); } lied=k; return b.duration; }
   function musikAus(){ if(liedQ){ const q=liedQ; liedQ=null; musikG.gain.cancelScheduledValues(0); musikG.gain.setTargetAtTime(.0001,ac.currentTime,.2); setTimeout(()=>{try{q.stop()}catch(e){}},900); } if(takt){ clearInterval(takt); takt=null; if(musikG) musikG.gain.setTargetAtTime(0.0001,ac.currentTime,.3); } }
-  function sprich(txt){ if(!o.ton||!o.stimme||!('speechSynthesis' in window)) return;
-    try{ speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(txt); u.lang='de-DE'; const v=speechSynthesis.getVoices().find(v=>v.lang.startsWith('de')); if(v) u.voice=v; u.pitch=.75; u.rate=1.05; speechSynthesis.speak(u);}catch(e){} }
-  function setze(x){ Object.assign(o,x); if(haupt) haupt.gain.value=o.ton?.8:0; if(!o.ton){ musikAus(); try{speechSynthesis.cancel()}catch(e){} } }
-  return {STUECKE,liedLaden,hatLied:()=>!!lied,an,ort,stille,einschlag,draht,klick,kauf,puls,jubel,raunen,musik,musikAus,sprich,setze};
+  function setze(x){ Object.assign(o,x); if(haupt) haupt.gain.value=o.ton?.8:0; if(!o.ton){ musikAus(); rufe.forEach(q=>{try{q.stop()}catch(e){}}); } }
+  return {ruf,stimmeLaden,hatStimme:()=>!!stimme,STUECKE,liedLaden,hatLied:()=>!!lied,an,ort,stille,einschlag,draht,klick,kauf,puls,jubel,raunen,musik,musikAus,setze};
 })();
