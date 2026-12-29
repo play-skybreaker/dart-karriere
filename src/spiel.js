@@ -6,9 +6,35 @@ let S=null, tab='saison', bereit=false;
 let O={ton:true,stimme:true,auto:false,schwer:1,laenge:1,qual:'auto',ideal:2.4,tut:false};
 const lies=k=>{ try{ return JSON.parse(localStorage.getItem(k)); }catch(e){ return null; } };
 let speicherOk=true;
-function speichern(){ if(!S) return; try{ localStorage.setItem(KEY,JSON.stringify(S)); speicherOk=true; }catch(e){ if(speicherOk) toast('Speichern ist hier blockiert. Sichere dich über «Export» im Profil.'); speicherOk=false; } }
+const VERSION='2026-12-29.4';                            // bei jedem Update erhöhen: löst eine Sicherung des alten Stands aus
+function speichern(){ if(!S) return; S.kid??=Math.random().toString(36).slice(2,10); S.zeit=Date.now(); Sicher.spiegeln(); try{ localStorage.setItem(KEY,JSON.stringify(S)); speicherOk=true; }catch(e){ if(speicherOk) toast('Speichern ist hier blockiert. Sichere dich über «Export» im Profil.'); speicherOk=false; } }
 const optSpeichern=()=>{ try{ localStorage.setItem(KEYO,JSON.stringify(O)); }catch(e){} };
 Object.assign(O,lies(KEYO)||{});
+
+/* --- Mehrfach gesichert: Browser (localStorage), Kopie in IndexedDB, im Claude-Artefakt zusätzlich im Konto des Spielers --- */
+const IDB={ db:()=>new Promise((r,x)=>{ const q=indexedDB.open('dartkarriere',1); q.onupgradeneeded=()=>q.result.createObjectStore('d'); q.onsuccess=()=>r(q.result); q.onerror=()=>x(q.error); }),
+  async hol(k){ const d=await this.db(); return new Promise((r,x)=>{ const q=d.transaction('d').objectStore('d').get(k); q.onsuccess=()=>{ d.close(); r(q.result); }; q.onerror=()=>x(q.error); }); },
+  async leg(k,v){ const d=await this.db(); return new Promise((r,x)=>{ const t=d.transaction('d','readwrite'); t.objectStore('d').put(v,k); t.oncomplete=()=>{ d.close(); r(); }; t.onerror=()=>x(t.error); }); } };
+const Sicher=(()=>{
+  const gut=o=>o&&o.v===1&&o.spieler&&o.werte&&Array.isArray(o.npcs)&&o.npcs.length===64, lese=t=>{ try{ const o=JSON.parse(t); return gut(o)?o:null; }catch(e){ return null; } };
+  let ti=null, tw=null, wolke=null, wAlt=null, bereit=false, laeuft=false, nochmal=false, kette=Promise.resolve(); const info={wolke:false,letzte:0};
+  function spiegeln(){ clearTimeout(ti); ti=setTimeout(()=>{ if(S) IDB.leg('stand',JSON.stringify(S)).catch(()=>{}); },600); if(bereit&&!tw) tw=setTimeout(()=>{ tw=null; hoch(); },8000); }
+  async function hoch(){ if(!bereit||!S) return; if(laeuft){ nochmal=true; return; } laeuft=true; try{ await wolke.set({json:JSON.stringify(S),zeit:S.zeit,kid:S.kid}); info.letzte=Date.now(); }catch(e){} laeuft=false; if(nochmal){ nochmal=false; hoch(); } }
+  function jetzt(){ if(!S) return; clearTimeout(ti); IDB.leg('stand',JSON.stringify(S)).catch(()=>{}); clearTimeout(tw); tw=null; hoch(); }
+  function kopie(o,grund){ if(!gut(o)) return Promise.resolve(); const json=JSON.stringify(o); return kette=kette.then(async()=>{ const l=await IDB.hol('sicherungen')||[]; if(l[0]?.json===json) return; l.unshift({zeit:Date.now(),grund,json}); l.length=Math.min(l.length,10); await IDB.leg('sicherungen',l); if(wAlt) await wAlt.set({liste:l.slice(0,5)}); }).catch(()=>{}); }
+  async function liste(){ await kette; let l=[]; try{ l=await IDB.hol('sicherungen')||[]; }catch(e){} if(!l.length&&wAlt) try{ const s=await wAlt.get(); if(s.exists) l=s.data().liste||[]; }catch(e){} return l.map(x=>({...x,o:lese(x.json)})).filter(x=>x.o); }
+  async function angebot(o){                           // Stand aus einer anderen Quelle: der neuere gewinnt, der andere wird aufgehoben
+    if(!gut(o)) return; const hier=S||lese(roh()), z=x=>x?.zeit||0; if(hier&&z(o)<=z(hier)){ if(o.kid&&o.kid!==hier.kid) await kopie(o,'Andere Karriere'); return; }
+    if(S){ await kopie(o,'Neuerer Stand von einem anderen Gerät'); toast('Es gibt einen neueren Spielstand: Profil, «Sicherungen»'); return; }
+    if(hier) await kopie(hier,'Älterer Stand auf diesem Gerät'); try{ localStorage.setItem(KEY,JSON.stringify(o)); }catch(e){ ersatz=JSON.stringify(o); } if(!hier) toast('Spielstand wiederhergestellt'); if(!$('titel').hidden) titel(); }
+  let ersatz=null; const roh=()=>{ try{ return localStorage.getItem(KEY)||ersatz; }catch(e){ return ersatz; } };
+  async function start(){
+    try{ navigator.storage?.persist?.()?.catch?.(()=>{}); }catch(e){}
+    try{ await angebot(lese(await IDB.hol('stand'))); }catch(e){}
+    if(!window.claude?.use) return; try{ const [db,user]=await Promise.all([claude.use('db'),claude.use('user')]); if(!db||!user) return; const id=await user.id(); if(!id) return; const d=db.doc(`data/users/${id}/karriere`); wAlt=db.doc(`data/users/${id}/sicherungen`);
+      const s=await d.get(); if(s.metadata?.fromCache&&!s.exists) return; if(s.exists) await angebot(lese(s.data().json)); wolke=d; bereit=info.wolke=true; if(S) hoch(); else if(lese(roh())) await wolke.set({json:roh(),zeit:lese(roh()).zeit||0,kid:lese(roh()).kid||''}); info.letzte=Date.now(); if(!$('menue').hidden&&S&&!E&&tab==='profil') zeige(); }catch(e){ console.warn('Konto-Speicher nicht verfügbar',e); } }
+  return {spiegeln,jetzt,kopie,liste,start,info,lokal:()=>lese(roh()),defekt:()=>{ const t=roh(); return !!t&&!lese(t); }};
+})();
 
 /* --- Oberfläche: Bausteine --- */
 function flagge(k){ const [n,a,...f]=NATIONEN[k]||NATIONEN.CH; let i=`<rect width="20" height="14" fill="${f[0]}"/>`;
@@ -54,9 +80,7 @@ async function namen(){
 function namenPruefen(x){ const o={}; for(const k in x||{}){ const e=x[k]; if(+k>=1&&+k<=64&&+k!==RIVALE&&e&&typeof e.name==='string'&&e.name.trim()) o[+k]={name:e.name.slice(0,26),nick:String(e.nick||'').slice(0,20),nat:NATIONEN[e.nat]?e.nat:PROFIS[k-1].nat}; } return o; }
 
 /* --- Eigener Einlaufsong: Datei bleibt in diesem Browser (IndexedDB) --- */
-const Lied={ db:()=>new Promise((r,x)=>{ const q=indexedDB.open('dartkarriere',1); q.onupgradeneeded=()=>q.result.createObjectStore('d'); q.onsuccess=()=>r(q.result); q.onerror=()=>x(q.error); }),
-  async hol(){ const d=await this.db(); return new Promise((r,x)=>{ const q=d.transaction('d').objectStore('d').get('lied'); q.onsuccess=()=>r(q.result); q.onerror=()=>x(q.error); }); },
-  async leg(v){ const d=await this.db(); return new Promise((r,x)=>{ const t=d.transaction('d','readwrite'); t.objectStore('d').put(v,'lied'); t.oncomplete=()=>r(); t.onerror=()=>x(t.error); }); },
+const Lied={ hol:()=>IDB.hol('lied'), leg:v=>IDB.leg('lied',v),
   daten:null, async start(){ try{ const v=await this.hol(); if(v){ this.daten=v; await Ton.liedLaden(v.b,v.start||0); } }catch(e){} } };
 function liedWaehlen(){ return new Promise(r=>{ const i=document.createElement('input'); i.type='file'; i.accept='audio/*,.mp3,.m4a,.ogg,.wav'; i.onchange=()=>r(i.files[0]||null); i.oncancel=()=>r(null); i.click(); }); }
 async function eigenesLied(){                          // true, wenn danach ein Song bereitsteht
@@ -136,7 +160,7 @@ async function wocheWeiter(){
 async function saisonEnde(){
   const r=meinRang(), wm=S.erg[KALENDER.length+'W']; const wn=profi(wm||0).name;
   await dialog({titel:`Saison ${S.saison} ist vorbei`,html:`<div class="zahlen"><div><b>${r}.</b><span>Weltrangliste</span></div><div><b>${S.chronik.filter(c=>c.s===S.saison&&c.pl===c.von).length}</b><span>Titel dieses Jahr</span></div><div><b>${tsd(S.fans)}</b><span>Fans</span></div></div><p>Weltmeister: <b>${esc(wn)}</b>. In der neuen Saison werden die Ranglistenpunkte gekürzt und alle Gegner stärker.</p>`,opt:[`Saison ${S.saison+1} starten`]});
-  S.saison++; S.woche=1; S.erg={}; S.punkte=Math.round(S.punkte*.7); S.npcs.forEach(n=>n.p*=.85); speichern(); if(S.saison===2) await geschichte('s2');
+  S.saison++; S.woche=1; S.erg={}; Sicher.kopie(S,'Saisonwechsel'); S.punkte=Math.round(S.punkte*.7); S.npcs.forEach(n=>n.p*=.85); speichern(); if(S.saison===2) await geschichte('s2');
 }
 async function geschichte(k){ if(S.story[k]) return; S.story[k]=1; speichern(); await dialog({titel:STORY[k][0],text:STORY[k][1],bild:PROFIS[RIVALE-1].look}); }
 
@@ -221,8 +245,8 @@ async function einlauf(){
     await Welt.lauf(ms*.55,t=>{ const zz=lerp(a,lerp(a,b,.55),t); f.g.position.set(0,0,zz); Welt.kamera([3.5-t*5,15,zz-(v?31:19)],[0,12.5,zz],{fov:46,sy:v?-.1:.08,k:12,hart:t<.02}); });
     await Welt.lauf(ms*.45,t=>{ const zz=lerp(lerp(a,b,.55),b,t); f.g.position.z=zz; Welt.kamera([-4,18,zz+(v?26:19)],[0,15,zz-30],{fov:52,sy:v?-.12:.05,k:12,hart:t<.02}); }); f.gehen=0; };
   const yt=S.spieler.musik==='youtube'&&meinYT()&&!YT.gesperrt&&O.ton; if(yt) YT.vorladen(meinYT()); figIch.g.visible=false; Welt.anzeige(M.geg.nick); an(M.geg,true); Welt.jubel(M.geg.id===RIVALE?.15:.5); Ton.jubel(.5); await gang(figGeg,2600); figGeg.g.visible=false;
-  Welt.anzeige(S.spieler.nick); an(profi(0)); Ton.musik(S.spieler.musik); if(yt){ for(let i=0;i<14&&!YT.laeuft&&YT.fehler===null;i++) await Welt.warte(250); if(YT.fehler!==null){ YT.weg(); Ton.musik('rock'); toast('Das YouTube-Video lässt sich nicht abspielen.'); } } Ton.sprich(`Und jetzt: ${S.spieler.name}, ${S.spieler.nick}!`); const tj=setInterval(()=>Welt.jubel(.75),400); Ton.jubel(.8); await gang(figIch,yt?14000:7500,yt&&!$('ytbox').hidden); clearInterval(tj); z.hidden=true; Ton.musikAus();
-  Ein.tipp=null; Welt.setWarp(1); ansage(M.runde,`${M.m.sets>1?`Erster auf ${M.m.sets} Sets`:`Erster auf ${M.m.legs} Legs`} · ${M.m.dran?M.geg.name:S.spieler.name} beginnt`,1700,true); Welt.kamera([0,22,52],[0,17,0],{fov:48,k:3}); await Welt.warte(1500);
+  Welt.anzeige(S.spieler.nick); an(profi(0)); Ton.musik(S.spieler.musik); if(yt){ for(let i=0;i<14&&!YT.laeuft&&YT.fehler===null;i++) await Welt.warte(250); if(YT.fehler!==null){ YT.weg(); Ton.musik('rock'); toast('Das YouTube-Video lässt sich nicht abspielen.'); } } Ton.ruf('einlauf'); const tj=setInterval(()=>Welt.jubel(.75),400); Ton.jubel(.8); await gang(figIch,yt?14000:7500,yt&&!$('ytbox').hidden); clearInterval(tj); z.hidden=true; Ton.musikAus();
+  Ein.tipp=null; Welt.setWarp(1); ansage(M.runde,`${M.m.sets>1?`Erster auf ${M.m.sets} Sets`:`Erster auf ${M.m.legs} Legs`} · ${M.m.dran?M.geg.name:S.spieler.name} beginnt`,1700,true); Welt.kamera([0,22,52],[0,17,0],{fov:48,k:3}); Ton.ruf('start'); await Welt.warte(1500);
 }
 async function matchSchleife(){
   const m=M.m; Ton.stille(1);
@@ -234,14 +258,14 @@ async function matchSchleife(){
   }
 }
 async function legPause(ev){
-  const n=ev.p?M.geg.name:S.spieler.name; Ton.sprich(ev.set?`Satz, ${n}`:`Leg, ${n}`); ansage(ev.set?'Satz':'Leg',`${n} · ${ev.checkout} gecheckt`,1700); if(ev.p===0){ Ton.jubel(.8); Welt.jubel(.9);} else { Ton.jubel(.35); Welt.jubel(.35);} 
+  const n=ev.p?M.geg.name:S.spieler.name; Ton.ruf(ev.set?'satz':'leg'); ansage(ev.set?'Satz':'Leg',`${n} · ${ev.checkout} gecheckt`,1700); if(ev.p===0){ Ton.jubel(.8); Welt.jubel(.9);} else { Ton.jubel(.35); Welt.jubel(.35);} 
   await Welt.warte(700); Welt.raeumeDarts(); hud(); if(M.stufe>1||ev.set){ Welt.kamera([0,16,24],[0,8,70],{fov:55,k:4}); await Welt.warte(1300);} else await Welt.warte(700);
-  const w=m=>m.dran?M.geg.name:S.spieler.name; toast(`${w(M.m)} hat Anwurf`);
+  const w=m=>m.dran?M.geg.name:S.spieler.name; toast(`${w(M.m)} hat Anwurf`); if(M.m.l[0]===M.m.legs-1&&M.m.l[1]===M.m.legs-1&&(M.m.sets===1||(M.m.s[0]===M.m.sets-1&&M.m.s[1]===M.m.sets-1))) Ton.ruf('letztes');
 }
 async function ichWerfe(){
   const m=M.m; figGeg.g.visible=false; let ev, zoom=false; kameraBrett(1);
   for(;;){
-    hud(); const e=Kern.entscheidend(m), dr=Kern.druck(m,0,M.stufe,M.finale), mt=e==='match'; Ton.stille(mt?.12:e?.5:1); if(mt&&m.wurf.length===0){ Ton.sprich(`${S.spieler.name}, Sie benötigen ${m.rest[0]}`); }
+    hud(); const e=Kern.entscheidend(m), dr=Kern.druck(m,0,M.stufe,M.finale), mt=e==='match'; Ton.stille(mt?.12:e?.5:1); if(m.wurf.length===0&&Kern.checkout(m.rest[0])) Ton.ruf('brauche',m.rest[0]);
     const w=await Ein.start({eff:eff(),druck:dr,muede:muede(),puls:dr>.35,zoom}); zoom=true; if(mt) kameraBrett(1.3,{x:w.x,y:w.y});
     if(mt){ const s=()=>Welt.setWarp(6); Ein.tipp=s; } await Welt.flug(w.x,w.y,{...dartF(),zeitlupe:mt}); Ein.tipp=null; Welt.setWarp(1);
     const h=Kern.trefferBei(w.x,w.y); treffer(h); ev=Kern.wirf(m,h); if(!ev.ende){ hud(); if(h.m===3){ Welt.jubel(.25);} if(m.wurf.length===2&&ev.summe===120&&m.wurf.every(x=>x.t==='T20')) { Ton.jubel(.4); Welt.jubel(.5);} await Welt.warte(mt?500:120); continue; }
@@ -251,11 +275,11 @@ async function ichWerfe(){
 function treffer(h){ Ton.einschlag(); if(h.v===0) Ton.draht(); if(h.v===0&&navigator.vibrate) try{navigator.vibrate(30)}catch(e){} }
 async function aufnahmeEnde(ev,war){
   const m=M.m, p=ev.p; if(ev.match) return; $('pulsz').style.visibility='hidden';
-  if(ev.bust){ ansage('Überworfen',`Zurück auf ${ev.rest}`,1300,true); Ton.raunen(); Ton.sprich('Überworfen'); await Welt.warte(1200); return; }
+  if(ev.bust){ ansage('Überworfen',`Zurück auf ${ev.rest}`,1300,true); Ton.raunen(); Ton.ruf('bust'); await Welt.warte(1200); return; }
   if(ev.leg) return; const s=ev.summe;
   document.querySelectorAll('.sp1 .r')[p].textContent=ev.rest; const w=$('wuerfe'); zeigeWuerfe(ev.w||[],s); 
-  if(s===180){ if(p===0){ sponsor('w180',1);} Ton.sprich('Einhundertachtzig!'); ansage('180!',p?M.geg.name:'',2200); Welt.anzeige('180!'); Ton.jubel(p?.7:1.2); Welt.jubel(1); kameraBrett(1.7,{x:0,y:103}); await Welt.warte(900); Welt.kamera([6,18,20],[-4,6,75],{fov:56,k:5}); await Welt.warte(1500); return; }
-  Ton.sprich(ZAHL(s)); if(s>=100){ ansage(String(s),'',900); Ton.jubel(p?.3:.55); Welt.jubel(.4);} else if(war) Ton.raunen(); await Welt.warte(p?650:750);
+  if(s===180){ if(p===0){ sponsor('w180',1);} Ton.ruf(180); ansage('180!',p?M.geg.name:'',2200); Welt.anzeige('180!'); Ton.jubel(p?.7:1.2); Welt.jubel(1); kameraBrett(1.7,{x:0,y:103}); await Welt.warte(900); Welt.kamera([6,18,20],[-4,6,75],{fov:56,k:5}); await Welt.warte(1500); return; }
+  Ton.ruf(s||'null'); if(s>=100){ ansage(String(s),'',900); Ton.jubel(p?.3:.55); Welt.jubel(.4);} else if(war) Ton.raunen(); await Welt.warte(p?650:750);
 }
 async function gegWirft(){
   const m=M.m, g=M.geg, st=g.stil, tempo={blitz:.6,denker:1.7,showman:1.15,metronom:1,risiko:.95,neunzehn:1}[st]||1; let ev, i=0; const wl=[];
@@ -279,7 +303,7 @@ async function matchEnde(ev){
   x.matches++; if(sieg) x.siege++; x.w180+=st.w180; x.co100+=st.co100; x.pkt+=st.pkt; x.darts+=st.darts; x.maxCo=Math.max(x.maxCo,st.maxCo); const neuBest=av>x.bestAvg; x.bestAvg=Math.max(x.bestAvg,av); if(st.darts>8) S.form=S.form?S.form*.75+av*.25:av; if(rabe) sieg?S.rab.s++:S.rab.n++;
   const ep=sieg?(M.stufe>1?2:1):0; S.ep+=ep; S.live=null; if(sieg) sponsor('siege',1); if(st.co100) sponsor('co100',1); if(st.maxCo>=60) sponsor('co60',1); if(sieg&&av>70) sponsor('avg70',1); if(sieg&&av>85) sponsor('avg85',1);
   S.stimmung=klemm(S.stimmung+(sieg?2:-3),-20,20); const ende=turnierWeiter(sieg); speichern();
-  const n=sieg?S.spieler.name:M.geg.name; Ton.stille(1); Ton.sprich(`Spiel und Match, ${n}!`); ansage(titel?(M.k==='W'?'Weltmeister!':'Turniersieg!'):sieg?'Sieg!':'Niederlage',`${n} gewinnt ${Math.max(...a)}:${Math.min(...a)}`,3200,true); Welt.anzeige(sieg?S.spieler.nick:M.geg.nick); Ton.jubel(sieg?1.3:.6); Welt.jubel(1); await Welt.warte(700);
+  const n=sieg?S.spieler.name:M.geg.name; Ton.stille(1); Ton.ruf(...titel?['match',M.k==='W'?'wm':'titel']:['match']); ansage(titel?(M.k==='W'?'Weltmeister!':'Turniersieg!'):sieg?'Sieg!':'Niederlage',`${n} gewinnt ${Math.max(...a)}:${Math.min(...a)}`,3200,true); Welt.anzeige(sieg?S.spieler.nick:M.geg.nick); Ton.jubel(sieg?1.3:.6); Welt.jubel(1); await Welt.warte(700);
   Welt.raeumeDarts(); const F=sieg?figIch:figGeg; F.g.visible=true; F.g.position.set(0,0,27); F.g.rotation.y=Math.PI; F.jubelT=4; if(titel) Welt.konfetti(24); $('hud').hidden=true; const tj=setInterval(()=>Welt.jubel(sieg?1:.5),500); if(titel){ Ton.musik(S.spieler.musik); }
   Ein.tipp=()=>Welt.setWarp(20); await Welt.lauf(titel?6500:3300,q=>Welt.kamera([Math.sin(q*1.4-.5)*13,15,27-Math.cos(q*1.4-.5)*15],[0,12.5,27],{fov:50,k:9,hart:q<.02})); Ein.tipp=null; Welt.setWarp(1); clearInterval(tj); Ton.musikAus();
   const g=m.st[1], z=(l,a,b)=>`<tr><td>${a}</td><td style="text-align:center">${l}</td><td>${b}</td></tr>`, q=s=>s.dv?Math.round(s.dt/s.dv*100)+' %':'0 %';
@@ -302,101 +326,3 @@ async function pause(){
 }
 function abbrechen(){ Ein.stop(); Ein.tipp=null; Welt.leeren(); Welt.setWarp(1); Welt.raeumeDarts(); Welt.markiere([]); ansage(''); $('skip').hidden=true; $('atem').hidden=true; Ton.musikAus(); Ton.stille(1); }
 
-/* ===== TRAINING ===== */
-const TRAIN={pra:['Triple-Jagd','Präzision','Neun Darts auf leuchtende Triples'],dop:['Doppel-Runde','Doppelquote','Neun Darts, jedes Mal ein anderes Double'],ner:['Ruhepuls','Nerven','Tippe, wenn der Ring das Grün trifft'],aus:['Marathon','Ausdauer','45 Sekunden Dauerwerfen auf leuchtende Felder']};
-async function training(k){
-  if(S.train<=0) return; S.train--; speichern(); $('menue').hidden=true; hubFigurWeg(); Welt.baueOrt(0); let q=0; M={tr:true};
-  if(k==='ner') q=await ruhepuls(); else {
-    $('hud').hidden=false; $('pause').hidden=false; Ein.setZiel(0,40); kameraBrett(1,undefined,{hart:true}); let tref=0,n=0,rest=45; const max=k==='aus'?999:9, w=[]; let zielF=null;
-    const neu=()=>{ let z; do z=k==='pra'?'T'+zuf([20,19,18,17,16,15]):k==='dop'?'D'+zuf([20,16,18,12,10,8,4,6,14]):String(1+Math.random()*20|0); while(z===zielF); zielF=z; Welt.markiere([z]); };
-    const kopf=()=>{ $('stand').innerHTML=`<div class="sp1 dran"><div class="n">${TRAIN[k][0]}</div><div class="a">Ziel: ${zielF}</div><div class="r">${tref}</div></div><div class="sp1"><div class="n">${k==='aus'?'Zeit':'Darts'}</div><div class="a">${k==='aus'?'Sekunden':'noch übrig'}</div><div class="r">${k==='aus'?Math.ceil(rest):max-n}</div></div>`; };
-    $('weg').innerHTML='Triff das leuchtende Feld'; $('pulsz').style.visibility='hidden'; neu(); 
-    if(!O.tut){ O.tut=true; optSpeichern(); await dialog({titel:'So wirfst du',html:'<p><b>Zielen:</b> gedrückt halten und ziehen.</p><p><b>Werfen:</b> zügig nach oben wischen und loslassen.</p>'}); }
-    while(n<max&&rest>0){ kopf(); zeigeWuerfe(w,tref); let last=-1; const u=await Ein.start({eff:eff(),druck:0,muede:k==='aus'?klemm(n/40,0,1):0,zoom:n>0,tick:k==='aus'?dt=>{ rest-=dt; const s=Math.ceil(rest); if(s!==last){ last=s; kopf(); } if(rest<=0) Ein.abbruch(); }:null});
-      if(!u) break; await Welt.flug(u.x,u.y,dartF()); const h=Kern.trefferBei(u.x,u.y); treffer(h); if(w.length===3){ w.length=0; } w.push(h); n++;
-      const f=Kern.feld(zielF), ok=k==='aus'?h.n===f.n:h.t===zielF; if(ok){ tref++; Ton.kauf(); } else if(k!=='aus'&&h.n===f.n) tref+=.5; if(ok||k==='dop') neu(); await Welt.warte(k==='aus'?60:260); if(n%3===0) Welt.raeumeDarts(); }
-    Welt.markiere([]); Welt.raeumeDarts(); q=k==='aus'?tref/11:k==='pra'?tref/4.5:tref/3.5; $('hud').hidden=true;
-  }
-  q=klemm(q,0,1); const v=S.werte[k], plus=Math.max(1,Math.round((1+q*2.4)*(v>80?.4:v>60?.65:1))); S.werte[k]=Math.min(99,v+plus); speichern(); Ton.jubel(.4);
-  await dialog({titel:q>.75?'Starke Einheit!':q>.35?'Gute Einheit':'Zähe Einheit',html:`<p>${TRAIN[k][1]} <b>+${plus}</b> (jetzt ${S.werte[k]}). Noch ${S.train} Einheit${S.train===1?'':'en'} diese Woche.</p>`}); zumMenue('training');
-}
-function ruhepuls(){ return new Promise(res=>{
-  const e=$('atem'); e.hidden=false; e.innerHTML='<h2>Ruhepuls</h2><p>Tippe genau dann, wenn der gelbe Ring auf dem grünen liegt.</p><div class="rg"><div class="zi"></div><div class="ri"></div></div><h3 id="atx">Runde 1 von 8</h3>'; const ri=e.querySelector('.ri'); let r=1,s=1.25,sum=0,zu=true,pau=0; const soll=.4;
-  const tick=dt=>{ if(!$('huelle').hidden) return; if(pau>0){ pau-=dt; if(pau<=0){ if(r===8){ aus(); return; } r++; s=1.15+Math.random()*.35; $('atx').textContent=`Runde ${r} von 8`; } } else { s-=dt*(.42+r*.075); if(s<.08){ wert(1); } } ri.style.transform=`scale(${Math.max(0,s)})`; };
-  const wert=d=>{ const p=klemm(1-Math.max(0,d-.025)/.17,0,1); sum+=p; $('atx').textContent=p>.85?'Perfekt':p>.4?'Gut':p>0?'Knapp':'Daneben'; pau=.55; p>.4?Ton.kauf():Ton.raunen(); };
-  const tipp=ev=>{ ev.preventDefault(); if(pau<=0) wert(Math.abs(s-soll)); }; const taste=ev=>{ if(ev.code==='Space') tipp(ev); }; const aus=()=>{ e.removeEventListener('pointerdown',tipp); removeEventListener('keydown',taste); extraTick=null; e.hidden=true; res(sum/8/.85); }; e.addEventListener('pointerdown',tipp); addEventListener('keydown',taste); extraTick=tick; }); }
-let extraTick=null;
-
-/* ===== MENÜ ===== */
-const ICON={saison:'<path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"/>',rang:'<path d="M5 20V11M12 20V4M19 20v-6"/>',training:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 12h0"/>',shop:'<path d="M5 8h14l-1 12H6zM9 8a3 3 0 0 1 6 0"/>',profil:'<circle cx="12" cy="8" r="4"/><path d="M4 21c1-6 15-6 16 0"/>'}, TABS={saison:'Saison',rang:'Rangliste',training:'Training',shop:'Shop',profil:'Profil'};
-let hubFig=null; function hubFigurWeg(){ hubFig?.weg(); hubFig=null; figIch?.weg(); figIch=null; figGeg?.weg(); figGeg=null; }
-function hubFigur(look){ hubFig?.weg(); hubFig=Welt.figur(look); hubFig.g.position.set(1.4,0,14); hubFig.g.rotation.y=.12; hubKamera(); }
-function hubKamera(hart){ if(!hubFig) return; const q=Welt.W>=820||(Welt.W>Welt.H&&Welt.H<=500); q?Welt.kamera([-4,16,44],[0,13.5,8],{fov:36,sx:-Math.min(560/Welt.W,.54)/2,hart}):Welt.kamera([-3,17,46],[0,14.6,8],{fov:Welt.W>Welt.H?50:58,sy:.31,hart}); }
-Welt.beiGroesse=()=>{ if(!$('menue').hidden) hubKamera(); else if(!$('titel').hidden) titelKamera(); };
-function titelKamera(hart){ Welt.kamera([4.5,16.5,brettMasse().d*.95],[0,17,0],{hart}); }
-function zumMenue(t){ E=null; if(t) tab=t; M=null; hubFigurWeg(); $('hud').hidden=true; $('einl').hidden=true; $('titel').hidden=true; $('menue').hidden=false; $('nav').hidden=false; Welt.raeumeDarts(); const st=S.turnier?stufeVon(S.turnier.k):hoechste(); Welt.baueOrt(st); Ton.ort(st); hubFigur(meinLook()); hubKamera(true); zeige(); }
-const hoechste=()=>{ const r=meinRang(); let h=0; STUFEN.forEach((s,i)=>{ if(r<=s.min&&s.k!=='W') h=i; }); return h; };
-function zeige(){
-  if(!S) return; const r=meinRang(), y=$('blatt').dataset.t===tab?$('blatt').scrollTop:0; $('blatt').dataset.t=tab; $('blatt').className=tab==='rang'?'voll':'';
-  $('kopf').innerHTML=`<div><b>${esc(S.spieler.name)}</b><span>${flagge(S.spieler.nat)}Rang ${r} · ${tsd(S.fans)} Fans</span></div><div><b>${chf(S.geld)}</b><span>Saison ${S.saison}, Woche ${S.woche}</span></div>`;
-  $('nav').innerHTML=Object.keys(TABS).map(k=>`<button data-a="tab:${k}" class="${k===tab?'an':''}" ${k===tab?'aria-current="page"':''}><svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>${TABS[k]}</button>`).join('');
-  $('blatt').innerHTML={saison:sSaison,rang:sRang,training:sTraining,shop:sShop,profil:sProfil}[tab](r); $('blatt').scrollTop=y; const i=$('blatt').querySelector('.baum .jetzt'); if(i) i.parentElement.scrollLeft=i.offsetLeft-i.parentElement.offsetLeft-16;
-}
-const nameVon=id=>esc(profi(id).name), kl=id=>id===0?'ich':id===RIVALE?'rab':'';
-function baumHtml(b){ const n=Kern.rundenZahl(b); let h=''; for(let r=0;r<n;r++){ const l=b.runden[r], c=2**(n-1-r); h+=`<section class="${r===b.runden.length-1?'jetzt':''}"><h3>${RUNDEN(c)}</h3><div class="sp">${Array.from({length:c},(_,i)=>{ const p=l?.[i]; const z=(id,s)=>`<div class="${kl(id)} ${p.w!==null&&p.w!==id?'v':''}"><span>${nameVon(id)}</span><b>${p.w!==null?s:''}</b></div>`; return `<div class="paar">${p?z(p.a,p.sa)+z(p.b,p.sb):'<div><span class="klein">offen</span></div><div><span class="klein">offen</span></div>'}</div>`; }).join('')}</div></section>`; } return `<div class="baum" tabindex="0" aria-label="Turnierbaum">${h}</div>`; }
-function sSaison(r){
-  const t=S.turnier; let h='';
-  if(t){ const p=!t.fertig&&Kern.paarung(t.baum,0); const st=STUFEN[stufeVon(t.k)];
-    if(p){ const g=profi(p.a||p.b), rn=t.baum.runden.length-1,f=format(t.k,rn); h+=`<div class="haupt"><p class="klein">${esc(t.name)} · ${RUNDEN(t.baum.runden[rn].length)}</p><div style="display:flex;gap:14px;align-items:center">${portrait(g.look,68)}<div><h2>${esc(g.name)}</h2><p>${flagge(g.nat)}«${esc(g.nick)}» · Average um ${Math.round(rating(g.id))}</p></div></div><p class="klein">${STILE[g.stil][0]}: ${STILE[g.stil][1]}. Stark: ${EIGEN[g.stark]}. Schwach: ${EIGEN[g.schwach]}. ${f.sets>1?`Erster auf ${f.sets} Sets zu ${f.legs} Legs.`:`Erster auf ${f.legs} Legs.`}</p><button class="k b" data-a="match">${S.live?'Match fortsetzen':'Match spielen'}</button></div>`; }
-    else h+=`<div class="haupt"><h2>${esc(t.name)}</h2><p>Sieger: ${nameVon(Kern.champion(t.baum))}</p><button class="k b" data-a="woche">Nächste Woche</button></div>`;
-    h+=`<div class="gruppe"><h2>Turnierbaum</h2>${baumHtml(t.baum)}</div>`;
-  } else { const ev=[...KALENDER[S.woche-1]].map(k=>{ const st=STUFEN[stufeVon(k)], ok=r<=st.min; return `<div class="rei" style="border-color:#2c5a45"><div class="w"><h3>${esc(turnierName(k,S.woche))}</h3><p class="klein">${st.name}, ${st.feld} Spieler · Sieg ${chf(st.preis.at(-1))} und ${st.pkt.at(-1)} Punkte${ok?'':` · ab Rang ${st.min}`}</p></div><button class="k" data-a="turnier:${k}" ${ok?'':'disabled'}>${ok?'Antreten':'Gesperrt'}</button></div>`; }).reverse().join('');
-    h+=`<div class="haupt"><h2>Woche ${S.woche}: dein Turnier</h2><div>${ev}</div><button class="k h b" data-a="woche">Woche auslassen</button></div>`; }
-  h+=`<div class="gruppe"><h2>Sponsoren</h2>${S.spons.map(a=>{ const s=SPONSOREN.find(x=>x.id===a.id); return `<div class="rei"><div class="w"><h3>${s.name}</h3><p class="klein">${s.txt} · noch ${a.rest} Wochen</p><div class="balken" style="margin-top:6px"><i style="width:${a.stand/s.ziel*100}%"></i></div></div><div class="zahl">${a.stand}/${s.ziel}</div></div>`; }).join('')}${S.spons.length<2?SPONSOREN.filter(s=>S.fans>=s.min&&!S.spons.some(a=>a.id===s.id)&&S.sFertig[s.id]!==S.saison).slice(-3).map(s=>`<div class="rei"><div class="w"><h3>${s.name}</h3><p class="klein">${s.txt} in ${s.wochen} Wochen. Prämie ${chf(s.geld)}, dazu ${chf(s.woche)} pro Woche</p></div><button class="k z" data-a="spons:${s.id}">Annehmen</button></div>`).join(''):'<p class="klein" style="margin-top:8px">Zwei Verträge gleichzeitig sind das Maximum.</p>'}</div>`;
-  h+=`<div class="gruppe"><h2>Kalender Saison ${S.saison}</h2><table><tr><th>Wo.</th><th>Turniere</th><th>Sieger</th></tr>${KALENDER.map((ks,i)=>`<tr ${i+1===S.woche?'style="background:var(--hell)"':''}><td>${i+1}</td><td>${[...ks].map(k=>`<div>${STUFEN[stufeVon(k)].name}</div>`).join('')}</td><td>${[...ks].map(k=>`<div>${S.erg[i+1+k]===undefined?'–':esc(profi(S.erg[i+1+k]).name.split(' ').pop())}</div>`).join('')}</td></tr>`).join('')}</table><p class="klein" style="margin-top:8px">Mindestrang: ${STUFEN.slice(1).map(s=>`${s.name} ${s.min}`).join(', ')}.</p></div>`;
-  return h;
-}
-function sRang(){ return `<h2>Weltrangliste</h2><div class="wahl" style="margin-top:10px"><button data-a="namen">Namen ändern</button></div><table style="margin-top:8px"><tr><th></th><th>Spieler</th><th>Punkte</th></tr>${rangliste().map((x,i)=>{ const p=profi(x.id), st=STUFEN.slice(1).find(s=>s.min===i+1); return `<tr class="${kl(x.id)}"><td>${i+1}</td><td>${flagge(p.nat)}<b>${esc(p.name)}</b> <span class="klein">«${esc(p.nick)}»</span></td><td>${tsd(x.p)}</td></tr>${st?`<tr><td></td><td colspan="2" class="klein" style="text-align:left;color:var(--rot);font-weight:600">Bis hier: ${st.name}</td></tr>`:''}`; }).join('')}</table>`; }
-function werteHtml(){ return `<div class="werte">${Object.keys(TRAIN).map(k=>`<div class="wert"><span>${TRAIN[k][1]}</span><div class="balken"><i style="width:${S.werte[k]}%"></i></div><span>${S.werte[k]}</span>${S.ep?`<button class="k" data-a="ep:${k}" aria-label="${TRAIN[k][1]} steigern" ${S.werte[k]>=99?'disabled':''}>+</button>`:'<span></span>'}</div>`).join('')}</div>${S.ep?`<p class="klein" style="margin-top:8px">${S.ep} Trainingspunkt${S.ep>1?'e':''} frei. Punkte gibt es für gewonnene Matches.</p>`:''}`; }
-function sTraining(){ return `<h2>Training</h2><p>${S.train?`Noch ${S.train} von 3 Einheiten diese Woche.`:'Diese Woche ist alles trainiert. Weiter geht es nächste Woche.'}</p>${Object.keys(TRAIN).map(k=>`<div class="rei"><div class="w"><h3>${TRAIN[k][0]}</h3><p class="klein">${TRAIN[k][2]}</p></div><button class="k" data-a="train:${k}" ${S.train?'':'disabled'}>${TRAIN[k][1]}</button></div>`).join('')}<div class="gruppe"><h2>Deine Werte</h2>${werteHtml()}</div>`; }
-function sShop(){ const l=(t,arr,sl)=>`<div class="gruppe"><h2>${t}</h2>${arr.map(x=>{ const hat=S.inv.includes(x.id), an=S.eq[sl]===x.id; return `<div class="rei"><div class="muster" style="background:${x.f}"></div><div class="w"><h3>${x.name}</h3><p class="klein">${x.txt}${hat?'':' · '+chf(x.preis)}</p></div><button class="k ${hat?'z':''}" data-a="kauf:${sl}:${x.id}" ${an||(!hat&&S.geld<x.preis)?'disabled':''}>${an?'In Gebrauch':hat?'Nehmen':'Kaufen'}</button></div>`; }).join('')}</div>`; return `<h2>Shop</h2><p>Du hast ${chf(S.geld)}.</p>${l('Darts',DARTS,'darts')}${l('Flights',FLIGHTS,'flights')}${l('Trikots',TRIKOTS,'trikot')}`; }
-function sProfil(r){ const x=S.stat, tt=Object.values(x.titel).reduce((a,b)=>a+b,0), wahl=(k,l)=>`<div class="wahl">${l.map(([v,t])=>`<button data-a="opt:${k}:${v}" class="${String(O[k])===String(v)?'an':''}" aria-pressed="${String(O[k])===String(v)}">${t}</button>`).join('')}</div>`; const z=(a,b)=>`<div><b>${a}</b><span>${b}</span></div>`;
-  return `<h2>${esc(S.spieler.name)}</h2><p>${flagge(S.spieler.nat)}«${esc(S.spieler.nick)}» · Stimmung ${S.stimmung>6?'bestens':S.stimmung>0?'gut':S.stimmung>-5?'neutral':'angespannt'}</p>${werteHtml()}<div class="gruppe"><h2>Karriere</h2><div class="zahlen">${z(tt,'Titel')}${z(tsd(x.preis),'Preisgeld in CHF')}${z(x.w180,'180er')}${z(dez(x.bestAvg),'Bester Average')}${z(x.maxCo||'–','Höchster Checkout')}${z(`${x.siege}/${x.matches}`,'Siege/Matches')}${z(x.darts?dez(x.pkt/x.darts*3):'–','Average gesamt')}${z(S.bester,'Bester Rang')}${z(`${S.rab.s}:${S.rab.n}`,'gegen den Raben')}</div>${tt?`<p style="margin-top:10px">${STUFEN.filter(s=>x.titel[s.k]).map(s=>`${s.name}: ${x.titel[s.k]}`).join(' · ')}</p>`:''}</div>
-  ${S.chronik.length?`<div class="gruppe"><h2>Letzte Turniere</h2><table>${S.chronik.slice(0,8).map(c=>`<tr><td>${c.s}/${c.w}</td><td>${esc(c.n)}</td><td>${plText(c.pl,c.von)}</td></tr>`).join('')}</table></div>`:''}
-  <div class="gruppe"><h2>Spielstand</h2><p>Gespeichert wird automatisch in diesem Browser. Mit dem Code nimmst du deine Karriere auf ein anderes Gerät mit.</p><div class="wahl" style="margin-top:10px"><button data-a="export">Exportieren</button><button data-a="import">Importieren</button><button data-a="titel">Zum Startbild</button></div></div>
-  <div class="gruppe"><h2>Einlaufmusik</h2><p class="klein" style="margin-bottom:10px">Dein eigener Song bleibt auf diesem Gerät und steckt nicht im Export-Code.</p>${musikHtml('einlauf',S.spieler.musik)}</div><div class="gruppe"><h2>Einstellungen</h2><div class="feld"><span>Schwierigkeit</span>${wahl('schwer',[[0,'Leicht'],[1,'Normal'],[2,'Schwer']])}</div><div class="feld"><span>Matchlänge</span>${wahl('laenge',[[0,'Kurz'],[1,'Normal']])}</div><div class="feld"><span>Gegnerwürfe</span>${wahl('auto',[[false,'Zeigen'],[true,'Immer überspringen']])}</div><div class="feld"><span>Ton</span>${wahl('ton',[[true,'An'],[false,'Aus']])}</div><div class="feld"><span>Ansager-Stimme</span>${wahl('stimme',[[true,'An'],[false,'Aus']])}</div><div class="feld"><span>Grafik</span>${wahl('qual',[['auto','Automatisch'],['tief','Sparsam']])}</div></div>`; }
-
-/* --- Export / Import --- */
-async function exportieren(){ const c=Kern.zuCode(S); setTimeout(()=>{ $('kopier').onclick=async()=>{ const t=$('codefeld'); t.select(); let ok=false; try{ await navigator.clipboard.writeText(c); ok=true; }catch(e){ try{ ok=document.execCommand('copy'); }catch(_){} } toast(ok?'Code kopiert':'Bitte den markierten Code von Hand kopieren'); }; }); await dialog({titel:'Spielstand exportieren',html:`<p>Kopiere den ganzen Code und bewahre ihn auf.</p><textarea id="codefeld" readonly aria-label="Spielstand-Code">${c}</textarea><button class="k" id="kopier">Code kopieren</button>`,opt:['Fertig']}); }
-async function importieren(){
-  let alt=''; for(;;){ let wert=alt; setTimeout(()=>{ const f=$('importfeld'); if(f) f.oninput=()=>wert=f.value; }); const w=await dialog({titel:'Spielstand importieren',html:`<p>${S?'Achtung: Deine aktuelle Karriere wird ersetzt.':'Füge deinen Code ein.'}</p><textarea id="importfeld" aria-label="Code einfügen" placeholder="DART1.…">${esc(alt)}</textarea>`,opt:['Laden','Abbrechen']}); if(w) return;
-    try{ S=laden(Kern.vonCode(wert)); speichern(); toast('Spielstand geladen'); zumMenue('saison'); return; }catch(e){ alt=wert; toast(e instanceof SyntaxError||e.name==='InvalidCharacterError'?'Der Code ist beschädigt.':e.message); } } }
-function laden(o){ // fehlende Felder aus neueren Versionen ergänzen
-  const n=neuerStand(o.spieler); for(const k in n) if(o[k]===undefined) o[k]=n[k]; for(const k in n.stat) o.stat[k]??=n.stat[k]; for(const k in n.werte) o.werte[k]=klemm(+o.werte[k]||n.werte[k],1,99); o.namen=namenPruefen(o.namen); o.spieler.yt=YT.gueltig(o.spieler.yt); return o; }
-
-/* --- Start und Spieler erstellen --- */
-let E=null;
-function titel(){ hubFigurWeg(); $('hud').hidden=true; $('menue').hidden=true; $('titel').hidden=false; Welt.baueOrt(0); Ton.ort(0); titelKamera(true); if(!titel.d){ titel.d=1; for(const t of [[4,101],[-6,105],[11,99]]) Welt.flug(t[0],t[1],{farbe:'#d9a93a',flight:'#d2232a'}); }
-  const alt=S||lies(KEY); $('titelknoepfe').innerHTML=(alt?`<button class="k b" data-a="weiter">Karriere fortsetzen: ${esc(alt.spieler?.name||'')}</button>`:'')+`<button class="k b ${alt?'h':''}" data-a="neu">Neue Karriere</button><button class="k b z" data-a="import">Spielstand laden</button>`; }
-async function neu(){ if((S||lies(KEY))&&await dialog({titel:'Neue Karriere starten?',text:'Die bisherige Karriere wird überschrieben, sobald du loslegst. Sichere sie vorher mit «Exportieren» im Profil, wenn du sie behalten willst.',opt:['Abbrechen','Neue Karriere']})===0) return;
-  E={name:'',nick:'',nat:'CH',musik:'rock',look:{haut:0,haarf:1,haar:'kurz',bart:false,brille:false,kappe:false,farbe:TRIKOTFARBEN[0]}}; $('titel').hidden=true; $('menue').hidden=false; $('nav').hidden=true; $('kopf').innerHTML='<div><b>Dein Spieler</b></div>'; Welt.raeumeDarts(); hubFigur({...E.look,muster:'uni'}); hubKamera(true); erstellen(); }
-function erstellen(){ const l=E.look, w=(k,a)=>`<div class="wahl">${a.map(([v,t])=>`<button data-a="look:${k}:${v}" class="${String(l[k])===String(v)?'an':''}">${t}</button>`).join('')}</div>`, fa=(k,a,idx)=>`<div class="wahl">${a.map((c,i)=>`<button class="farb ${(idx?l[k]===i:l[k]===c)?'an':''}" style="background:${c}" data-a="look:${k}:${idx?i:c}" aria-label="Farbe ${i+1}"></button>`).join('')}</div>`; const y=$('blatt').scrollTop; $('blatt').dataset.t='neu'; $('blatt').className='';
-  $('blatt').innerHTML=`<label class="feld" style="margin-top:0"><span>Name</span><input id="fname" maxlength="22" autocomplete="off" value="${esc(E.name)}" placeholder="Vor- und Nachname"></label><label class="feld"><span>Spitzname</span><input id="fnick" maxlength="18" autocomplete="off" value="${esc(E.nick)}" placeholder="z. B. Der Blitz"></label><label class="feld"><span>Nationalität</span><select id="fnat">${Object.keys(NATIONEN).map(k=>`<option value="${k}" ${k===E.nat?'selected':''}>${NATIONEN[k][0]}</option>`).join('')}</select></label>
-  <div class="feld"><span>Einlaufmusik (antippen zum Anhören)</span>${musikHtml('musik',E.musik)}</div><div class="feld"><span>Hautton</span>${fa('haut',HAUT,1)}</div><div class="feld"><span>Frisur</span>${w('haar',[['kurz','Kurz'],['lang','Lang'],['locken','Locken'],['iro','Irokese'],['glatze','Glatze']])}</div><div class="feld"><span>Haarfarbe</span>${fa('haarf',HAARF,1)}</div><div class="feld"><span>Extras</span><div class="wahl">${[['bart','Bart'],['brille','Brille'],['kappe','Kappe']].map(([k,t])=>`<button data-a="extra:${k}" class="${l[k]?'an':''}" aria-pressed="${l[k]}">${t}</button>`).join('')}</div></div><div class="feld"><span>Shirtfarbe</span>${fa('farbe',TRIKOTFARBEN)}</div><button class="k b" style="margin-top:24px" data-a="los">Karriere starten</button>`; $('blatt').scrollTop=y;
-  $('fname').oninput=e=>E.name=e.target.value; $('fnick').oninput=e=>E.nick=e.target.value; $('fnat').onchange=e=>E.nat=e.target.value; }
-
-const AKTION={tab:k=>{tab=k;zeige();$('blatt').scrollTop=0;},match:()=>matchStarten(),woche:async()=>{ if(!S.turnier&&await dialog({titel:'Woche auslassen?',text:S.train?`Du hast noch ${S.train} Trainingseinheiten offen.`:'Du spielst diese Woche kein Turnier.',opt:['Woche auslassen','Zurück']})) return; await wocheWeiter(); Welt.baueOrt(hoechste()); },
-  turnier:k=>{ turnierStart(k); Welt.baueOrt(stufeVon(k)); Ton.ort(stufeVon(k)); zeige(); $('blatt').scrollTop=0; },spons:id=>{ const s=SPONSOREN.find(x=>x.id===id); if(S.spons.length<2) S.spons.push({id,rest:s.wochen,stand:0}); Ton.kauf(); speichern(); zeige(); },
-  ep:k=>{ if(S.ep&&S.werte[k]<99){ S.ep--; S.werte[k]++; speichern(); zeige(); } },train:k=>training(k),kauf:(sl,id)=>{ const x=[...DARTS,...FLIGHTS,...TRIKOTS].find(q=>q.id===id); if(!S.inv.includes(id)){ if(S.geld<x.preis) return; S.geld-=x.preis; S.inv.push(id); Ton.kauf(); } S.eq[sl]=id; speichern(); if(sl==='trikot') hubFigur(meinLook()); zeige(); },
-  opt:(k,v)=>{ O[k]=v==='true'?true:v==='false'?false:isNaN(+v)?v:+v; optSpeichern(); Ton.setze(O); if(k==='qual') Welt.setQual(O.qual); zeige(); },export:exportieren,import:importieren,titel,weiter:()=>{ if(!S) try{ S=laden(lies(KEY)); }catch(e){ return toast('Der Spielstand ist beschädigt.'); } zumMenue('saison'); },neu,
-  look:(k,v)=>{ E.look[k]=k==='haut'||k==='haarf'?+v:v; hubFigur({...E.look,muster:'uni'}); erstellen(); },extra:k=>{ E.look[k]=!E.look[k]; hubFigur({...E.look,muster:'uni'}); erstellen(); },musik:k=>musikWahl(k,x=>{ E.musik=x; erstellen(); }),einlauf:k=>musikWahl(k,x=>{ S.spieler.musik=x; speichern(); zeige(); }),namen,
-  los:async()=>{ const n=E.name.trim().replace(/\s+/g,' '); if(!n){ toast('Gib deinem Spieler einen Namen'); $('fname').focus(); return; } Ton.musikAus(); S=neuerStand({name:n,nick:E.nick.trim()||'Der Neue',nat:E.nat,musik:E.musik,look:E.look,yt:E.yt||null}); E=null; speichern(); zumMenue('saison'); await geschichte('start'); },
-  pause,skip:()=>M?.skip?.()};
-document.addEventListener('click',e=>{ const b=e.target.closest('[data-a]'); if(!b||b.disabled) return; Ton.an(); Ton.klick(); const [a,...p]=b.dataset.a.split(':'); AKTION[a](...p); });
-document.addEventListener('visibilitychange',()=>{ if(document.hidden){ speichern(); optSpeichern(); Ton.musikAus(); } });
-
-(async()=>{
-  try{ await Promise.race([Promise.all(['400 40px Anton','700 40px "Barlow Condensed"'].map(f=>document.fonts.load(f))),new Promise(r=>setTimeout(r,2500))]); }catch(e){}
-  try{ if(!window.THREE) throw new Error('3D-Bibliothek nicht geladen. Prüfe deine Internetverbindung und lade neu.'); Welt.start($('c')); }catch(e){ $('ladetxt').textContent=e.message.includes('3D-Bib')?e.message:'Dein Browser unterstützt kein WebGL. Das Spiel braucht 3D-Grafik.'; console.error(e); return; }
-  Welt.proBild=dt=>{ Ein.bild(dt); extraTick?.(dt); }; Ton.setze(O); Welt.setQual(O.qual); titel(); Lied.start(); $('lade').remove(); bereit=true;
-})();
