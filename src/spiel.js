@@ -17,12 +17,13 @@ const IDB={ db:()=>new Promise((r,x)=>{ const q=indexedDB.open('dartkarriere',1)
   async leg(k,v){ const d=await this.db(); return new Promise((r,x)=>{ const t=d.transaction('d','readwrite'); t.objectStore('d').put(v,k); t.oncomplete=()=>{ d.close(); r(); }; t.onerror=()=>x(t.error); }); } };
 const Sicher=(()=>{
   const gut=o=>o&&o.v===1&&o.spieler&&o.werte&&Array.isArray(o.npcs)&&o.npcs.length===64, lese=t=>{ try{ const o=JSON.parse(t); return gut(o)?o:null; }catch(e){ return null; } };
+  const pause=ms=>new Promise(r=>setTimeout(r,ms));
   let ti=null, tw=null, wolke=null, wAlt=null, bereit=false, laeuft=false, nochmal=false, kette=Promise.resolve(); const info={wolke:false,letzte:0};
   function spiegeln(){ clearTimeout(ti); ti=setTimeout(()=>{ if(S) IDB.leg('stand',JSON.stringify(S)).catch(()=>{}); },600); if(bereit&&!tw) tw=setTimeout(()=>{ tw=null; hoch(); },8000); }
   async function hoch(){ if(!bereit||!S) return; if(laeuft){ nochmal=true; return; } laeuft=true; try{ await wolke.set({json:JSON.stringify(S),zeit:S.zeit,kid:S.kid}); info.letzte=Date.now(); }catch(e){} laeuft=false; if(nochmal){ nochmal=false; hoch(); } }
   function jetzt(){ if(!S) return; clearTimeout(ti); IDB.leg('stand',JSON.stringify(S)).catch(()=>{}); clearTimeout(tw); tw=null; hoch(); }
-  function kopie(o,grund){ if(!gut(o)) return Promise.resolve(); const json=JSON.stringify(o); return kette=kette.then(async()=>{ const l=await IDB.hol('sicherungen')||[]; if(l[0]?.json===json) return; l.unshift({zeit:Date.now(),grund,json}); l.length=Math.min(l.length,10); await IDB.leg('sicherungen',l); if(wAlt) await wAlt.set({liste:l.slice(0,5)}); }).catch(()=>{}); }
-  async function liste(){ await kette; let l=[]; try{ l=await IDB.hol('sicherungen')||[]; }catch(e){} if(!l.length&&wAlt) try{ const s=await wAlt.get(); if(s.exists) l=s.data().liste||[]; }catch(e){} return l.map(x=>({...x,o:lese(x.json)})).filter(x=>x.o); }
+  function kopie(o,grund){ if(!gut(o)) return Promise.resolve(); const json=JSON.stringify(o); kette=kette.then(async()=>{ const l=await IDB.hol('sicherungen')||[]; if(l[0]?.json===json) return; l.unshift({zeit:Date.now(),grund,json}); l.length=Math.min(l.length,10); await IDB.leg('sicherungen',l); if(wAlt) await wAlt.set({liste:l.slice(0,5)}); }).catch(()=>{}); return Promise.race([kette,pause(1500)]); }   // nie das Spiel aufhalten
+  async function liste(){ await Promise.race([kette,pause(1500)]); let l=[]; try{ l=await Promise.race([IDB.hol('sicherungen'),pause(2000)])||[]; }catch(e){} if(!l.length&&wAlt) try{ const s=await wAlt.get(); if(s.exists) l=s.data().liste||[]; }catch(e){} return l.map(x=>({...x,o:lese(x.json)})).filter(x=>x.o); }
   async function angebot(o){                           // Stand aus einer anderen Quelle: der neuere gewinnt, der andere wird aufgehoben
     if(!gut(o)) return; const hier=S||lese(roh()), z=x=>x?.zeit||0; if(hier&&z(o)<=z(hier)){ if(o.kid&&o.kid!==hier.kid) await kopie(o,'Andere Karriere'); return; }
     if(S){ await kopie(o,'Neuerer Stand von einem anderen Gerät'); toast('Es gibt einen neueren Spielstand: Profil, «Sicherungen»'); return; }
